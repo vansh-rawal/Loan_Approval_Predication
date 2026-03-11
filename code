@@ -1,0 +1,178 @@
+# LOAN APPROVAL PREDICTION
+
+# Import Libraries
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+import seaborn as sns
+import kagglehub
+from kagglehub import KaggleDatasetAdapter
+
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import LabelEncoder, StandardScaler, PowerTransformer
+from sklearn.linear_model import LogisticRegression
+from sklearn.ensemble import RandomForestClassifier, GradientBoostingClassifier
+from xgboost import XGBClassifier
+from sklearn.metrics import accuracy_score, classification_report, confusion_matrix, roc_curve, auc
+
+# LOAD DATASET
+
+file_path = "credit_risk_dataset.csv"
+df = kagglehub.load_dataset(
+    KaggleDatasetAdapter.PANDAS,
+    "chilledwanker/loan-approval-prediction",
+    file_path,
+)
+print("Dataset loaded! Shape:", df.shape)
+print(df.head())
+print("\nMissing values:\n", df.isnull().sum())
+
+# DATA PREPROCESSING
+
+features = ["person_age", "person_income", "person_home_ownership", "loan_amnt", "loan_int_rate"]
+target = "loan_status"
+
+df = df[features + [target]]
+
+# Fill missing values
+for col in ["person_age", "person_income", "loan_amnt", "loan_int_rate"]:
+    df[col].fillna(df[col].median(), inplace=True)
+df["person_home_ownership"].fillna(df["person_home_ownership"].mode()[0], inplace=True)
+df[target].fillna(df[target].mode()[0], inplace=True)
+
+# Clip extreme outliers
+df["person_age"] = df["person_age"].clip(18, 100)
+df["person_income"] = df["person_income"].clip(0, 5e6)
+df["loan_amnt"] = df["loan_amnt"].clip(0, 5e5)
+df["loan_int_rate"] = df["loan_int_rate"].clip(0, 40)
+
+# Encode categorical
+le_home = LabelEncoder()
+df["person_home_ownership"] = le_home.fit_transform(df["person_home_ownership"])
+
+le_target = LabelEncoder()
+df[target] = le_target.fit_transform(df[target])
+
+# AUTOMATIC SKEW CORRECTION
+
+numeric_cols = ["person_age", "person_income", "loan_amnt", "loan_int_rate"]
+skew_threshold = 1.0
+
+for col in numeric_cols:
+    skewness = df[col].skew()
+    if abs(skewness) > skew_threshold:
+        print(f"💡 Applying log1p to {col} (skew={skewness:.2f})")
+        df[col] = np.log1p(df[col])
+
+
+# EDA - ENHANCED
+plt.figure(figsize=(16,5))
+sns.countplot(x="loan_status", data=df, palette="pastel")
+plt.title("Loan Status Distribution")
+plt.show()
+
+# Histograms + KDE for numeric features
+plt.figure(figsize=(18,6))
+for i, col in enumerate(numeric_cols, 1):
+    plt.subplot(1,4,i)
+    sns.histplot(df[col], bins=30, kde=True, color="skyblue")
+    plt.title(f"{col} Distribution (Skew Corrected)")
+plt.tight_layout()
+plt.show()
+
+# Boxplots for numeric features
+plt.figure(figsize=(18,6))
+for i, col in enumerate(numeric_cols, 1):
+    plt.subplot(1,4,i)
+    sns.boxplot(y=df[col], color="lightgreen")
+    plt.title(f"{col} Boxplot")
+plt.tight_layout()
+plt.show()
+
+# Correlation Heatmap
+plt.figure(figsize=(8,6))
+sns.heatmap(df[numeric_cols + [target]].corr(), annot=True, cmap="coolwarm")
+plt.title("Correlation Heatmap")
+plt.show()
+
+# TRAIN-TEST SPLIT & SCALING
+
+X = df[features]
+y = df[target]
+
+X_train, X_test, y_train, y_test = train_test_split(
+    X, y, test_size=0.2, random_state=42, stratify=y
+)
+
+scaler = StandardScaler()
+X_train_scaled = scaler.fit_transform(X_train)
+X_test_scaled = scaler.transform(X_test)
+
+# MODEL TRAINING & EVALUATION
+# Our model is only trying to be overall accurate.
+
+# It doesn't know that approving a wrong loan is riskier than rejecting a good one.
+
+# So, it doesn't specially guard against false approvals.
+models = {
+    "Random Forest": RandomForestClassifier(n_estimators=200, random_state=42),
+    "XGBoost": XGBClassifier(use_label_encoder=False, eval_metric="logloss", random_state=42),
+    "Gradient Boosting": GradientBoostingClassifier(n_estimators=200, random_state=42),
+}
+
+results = {}
+
+for name, model in models.items():
+    model.fit(X_train_scaled, y_train)
+    preds = model.predict(X_test_scaled)
+    acc = accuracy_score(y_test, preds)
+    results[name] = acc
+    print(f"\n {name} Accuracy: {acc*100:.2f}%")
+    print(classification_report(y_test, preds))
+
+# Accuracy Comparison
+plt.figure(figsize=(6,4))
+sns.barplot(x=list(results.keys()), y=list(results.values()), palette="viridis")
+plt.title("Model Accuracy Comparison")
+plt.ylabel("Accuracy")
+plt.show()
+
+# Confusion Matrix for Best Model
+best_model_name = max(results, key=results.get)
+best_model = models[best_model_name]
+
+cm = confusion_matrix(y_test, best_model.predict(X_test_scaled))
+plt.figure(figsize=(5,4))
+sns.heatmap(cm, annot=True, fmt="d", cmap="Blues",
+            xticklabels=["Rejected","Approved"], yticklabels=["Rejected","Approved"])
+plt.title(f"Confusion Matrix - {best_model_name}")
+plt.show()
+
+# DEMO PREDICTION
+demo_applicant = pd.DataFrame([{
+    "person_age": 40,
+    "person_income": 150000,
+    "person_home_ownership": "OWN",
+    "loan_amnt": 20000,
+    "loan_int_rate": 7.5
+}])
+
+# Encode + log1p if skewed
+demo_applicant["person_home_ownership"] = le_home.transform(demo_applicant["person_home_ownership"])
+for col in numeric_cols:
+    if abs(df[col].skew()) > skew_threshold:
+        demo_applicant[col] = np.log1p(demo_applicant[col])
+
+# Scale
+demo_scaled = scaler.transform(demo_applicant)
+
+# Prediction
+prediction = best_model.predict(demo_scaled)[0]
+
+# Explicit mapping: 0 = Approved, 1 = Rejected
+prediction_map = {0: "Approved", 1: "Rejected"}
+prediction_label = prediction_map[prediction]
+
+print(f"\n Demo Prediction: Loan {prediction_label}")
+
+
